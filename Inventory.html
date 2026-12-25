@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Inventory</title>
+<meta name="claude:search" content="A garage management app for a vehicle workshop. Record the parts and labour for each vehicle on a job card, enter GST, and make bills.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;700&family=Barlow+Condensed:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#eef1f3;--card:#fff;--ink:#17232d;--mute:#5b6b77;--line:#cfd8de;--blue:#14507a;--on:#fff;--low:#b3261e;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#10181f;--card:#1a252e;--ink:#e8eef2;--mute:#9fb0bc;--line:#32434f;--blue:#7cc0ee;--on:#0d1a24;--low:#ff8a80;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#10181f;--card:#1a252e;--ink:#e8eef2;--mute:#9fb0bc;--line:#32434f;--blue:#7cc0ee;--on:#0d1a24;--low:#ff8a80;color-scheme:dark}
+*{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Barlow,system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:16px}
+h1,h2{font-family:"Barlow Condensed",sans-serif;margin:8px 0}
+nav,.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button,input,select{font:inherit;padding:8px 12px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+input,select{flex:1;min-width:110px}
+label{flex:1;min-width:110px;font-size:14px;color:var(--mute)}label input{width:100%}
+button{cursor:pointer}button.go,nav button[aria-current=true]{background:var(--blue);border-color:var(--blue);color:var(--on)}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;margin:12px 0}
+.item{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.plate{display:inline-block;background:#ffd23f;color:#111;border:2px solid #111;border-radius:4px;padding:0 10px;font:700 20px "Barlow Condensed",sans-serif;letter-spacing:1px}
+.low{color:var(--low);font-weight:700}.mute{color:var(--mute);font-size:14px}
+.wide{overflow-x:auto}table{width:100%;border-collapse:collapse}td,th{text-align:right;padding:6px 4px;border-top:1px solid var(--line)}td:first-child,th:first-child{text-align:left}
+#msg{color:var(--low);font-weight:500}
+@media print{nav,header,.noprint{display:none}:root,body,section{--ink:#000;--mute:#333;--line:#999;background:#fff;color:#000;border:0}}
+</style></head><body><main>
+<header><h1>Workshop Desk</h1><div class="mute" id="where">Loading your records…</div></header>
+<nav id="nav"></nav><div id="msg" role="alert"></div><div id="view"></div>
+</main>
+<script>
+const data={parts:{},jobs:{},meta:{}};let db=null,tab="jobs",open=null,edit=null,busy=false,ready=false;
+const $=id=>document.getElementById(id),v=id=>$(id).value.trim(),n=id=>Math.max(0,parseFloat($(id).value)||0);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+const rs=x=>"₹"+(Number(x)||0).toLocaleString("en-IN",{maximumFractionDigits:2});
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const list=c=>Object.entries(data[c]).map(([id,o])=>({...o,id}));
+const say=t=>$("msg").textContent=t;
+async function save(c,id,o){
+ if(db){const r=db.doc(c+"/"+id);o?await r.set(o):await r.delete()}
+ if(o)data[c][id]=o;else delete data[c][id];
+ if(!db)try{localStorage.setItem("wd",JSON.stringify(data))}catch(e){say("This browser could not save. Changes will be lost on closing.")}
+}
+async function run(f){if(busy||!ready)return;busy=true;say("");try{await f();render()}catch(e){say("Not saved. Check your connection and access, then try again.")}busy=false}
+const total=j=>{const parts=(j.lines||[]).reduce((s,l)=>s+l.qty*l.price,0),sub=parts+(j.labour||0)+(j.labs||[]).reduce((s,l)=>s+l.amount,0),disc=j.discPct?sub*Math.min(j.discPct,100)/100:Math.min(j.disc||0,sub),tax=(sub-disc)*(j.gst||0)/100;return{sub,disc,tax,all:sub-disc+tax}};
+const field=(id,label,val="",type="text")=>`<label>${label}<input id="${id}" type="${type}" value="${esc(val)}" ${type=="number"?'min="0"':""}></label>`;
+const btn=(a,t,id="",cls="")=>`<button class="${cls}" data-a="${a}" data-id="${esc(id)}">${t}</button>`;
+function render(){
+ if(!ready)return;
+ $("nav").innerHTML=[["jobs","Vehicles"],["parts","Inventory"],["bills","Bills"]].map(([k,t])=>`<button data-a="tab" data-id="${k}" aria-current="${tab==k}">${t}</button>`).join("");
+ let h="";const j=open&&data.jobs[open];
+ if(j&&j.billNo){const t=total(j),s=data.meta.shop||{};
+  h=`<section><h2>${esc(s.name||"Workshop bill")}</h2><div>Bill no. ${j.billNo}, ${esc(j.date)}</div><p><span class="plate">${esc(j.reg)}</span> ${esc(j.model)}<br>${esc(j.customer)} ${esc(j.phone)}</p><div class="wide"><table><tr><th>Item</th><th>Qty</th><th>Rate</th><th>Amount</th></tr>${(j.lines||[]).map(l=>`<tr><td>${esc(l.name)}</td><td>${l.qty}</td><td>${rs(l.price)}</td><td>${rs(l.qty*l.price)}</td></tr>`).join("")}${(j.labs||[]).map(l=>`<tr><td colspan="3">${esc(l.name)}</td><td>${rs(l.amount)}</td></tr>`).join("")}${j.labour?`<tr><td colspan="3">Labour</td><td>${rs(j.labour)}</td></tr>`:""}<tr><th colspan="3">Total labour charges</th><th>${rs((j.labour||0)+(j.labs||[]).reduce((s,l)=>s+l.amount,0))}</th></tr>${t.disc?`<tr><td colspan="3">Discount${j.discPct?" "+Math.min(j.discPct,100)+"%":""}</td><td>-${rs(t.disc)}</td></tr>`:""}<tr><td colspan="3">GST ${j.gst||0}%</td><td>${rs(t.tax)}</td></tr><tr><th colspan="3">Total</th><th>${rs(t.all)}</th></tr></table></div><p class="mute noprint">To print or save as PDF, use this page’s Export → PDF.</p><div class="noprint row">${btn("back","Back")}${btn("reopen","Edit bill")}${btn("del","Delete bill")}${String(j.phone||"").replace(/\D/g,"").length>=10?`<a style="color:var(--blue);font-weight:700" target="_blank" rel="noopener" href="https://wa.me/91${String(j.phone).replace(/\D/g,"").slice(-10)}?text=${encodeURIComponent("MANAS MOTORS: Bill no. "+j.billNo+" for "+j.reg+", total "+rs(t.all))}">Open customer's WhatsApp</a>`:""}${btn("image","Download image","","go")}</div></section>`;
+ }else if(j){
+  h=`<section>${btn("back","Back")}<p><span class="plate">${esc(j.reg)}</span> ${esc(j.model)} <span class="mute">${esc(j.customer)}</span></p><h2>Parts used</h2>${(j.lines||[]).map((l,i)=>`<div class="item"><span>${esc(l.name)} × ${l.qty}<br><span class="mute">${rs(l.qty*l.price)}</span></span>${btn("unuse","Remove",i)}</div>`).join("")||'<p class="mute">No parts added yet.</p>'}
+  <div class="row"><label>Part name<input id="pn" list="stock" autocomplete="off"></label><datalist id="stock">${list("parts").map(p=>`<option value="${esc(p.name)}">${p.qty} in stock</option>`).join("")}</datalist>${field("pq","Quantity",1,"number")}${field("pp","Price each (₹)","","number")}${btn("use","Add part","","go")}</div></section>
+  <section><h2>Labour</h2>${(j.labs||[]).map((l,i)=>`<div class="item"><span>${esc(l.name)}<br><span class="mute">${rs(l.amount)}</span></span>${btn("unlab","Remove",i)}</div>`).join("")}<div class="row">${field("ln","Work done")}${field("la","Charge (₹)","","number")}${btn("lab","Add labour","","go")}</div></section>
+  <section><h2>Bill</h2><div class="row">${field("disc","Discount %",j.discPct||"","number")}${field("gst","GST %","","number")}${btn("bill","Make bill","","go")}</div><p class="mute">Making the bill closes this job.</p></section>`;
+ }else if(tab=="parts"){const p=data.parts[edit]||{};
+  h=`<section><h2>${edit?"Edit part":"Add a part"}</h2><div class="row">${field("pn","Part name",p.name)}${field("pq","In stock",p.qty,"number")}${field("pp","Price (₹)",p.price,"number")}${btn("part","Save part","","go")}</div></section><section><input id="q" placeholder="Search parts" aria-label="Search parts" style="width:100%">${list("parts").map(x=>`<div class="item s"><span>${esc(x.name)}<br><span class="${x.qty<=2?"low":"mute"}">${x.qty} in stock</span>, ${rs(x.price)}</span><span class="row">${btn("edit","Edit",x.id)}${btn("delpart","Delete",x.id)}</span></div>`).join("")||"<p>No parts yet. Add your first one above.</p>"}</section>`;
+ }else if(tab=="jobs"){
+  h=`<section><h2>New vehicle</h2><div class="row">${field("reg","Registration no.")}${field("model","Make and model")}${field("cust","Customer")}${field("phone","Phone")}${btn("job","Open job","","go")}</div></section><section><h2>In the workshop</h2>${list("jobs").filter(j=>!j.billNo).map(j=>`<div class="item"><span><span class="plate">${esc(j.reg)}</span> ${esc(j.model)}<br><span class="mute">${esc(j.customer)}, ${(j.lines||[]).length} part entries</span></span>${btn("open","Open",j.id)}</div>`).join("")||'<p class="mute">No open jobs.</p>'}</section>`;
+ }else{
+  h=`<section><div class="row">${field("shop","Workshop name on bills",(data.meta.shop||{}).name)}${btn("shop","Save name")}</div></section><section>${list("jobs").filter(j=>j.billNo).sort((a,b)=>b.billNo-a.billNo).map(j=>`<div class="item"><span>Bill ${j.billNo}, ${esc(j.reg)}<br><span class="mute">${esc(j.date)}, ${rs(total(j).all)}</span></span>${btn("open","View",j.id)}</div>`).join("")||"<p>No bills yet. Make one from a vehicle job.</p>"}</section>`;
+ }
+ $("view").innerHTML=h;
+}
+document.addEventListener("input",e=>{if(e.target.id=="q")document.querySelectorAll(".s").forEach(r=>r.style.display=r.textContent.toLowerCase().includes(e.target.value.toLowerCase())?"":"none")});
+document.addEventListener("input",e=>{if(e.target.id!="pn"||!open)return;const s=list("parts").find(x=>x.name.toLowerCase()==e.target.value.trim().toLowerCase());if(s)$("pp").value=s.price});
+document.addEventListener("click",e=>{const b=e.target.closest("[data-a]");if(!b)return;const a=b.dataset.a,id=b.dataset.id;
+ if(a=="tab"){tab=id;open=edit=null;return render()}
+ if(a=="open"){open=id;return render()}
+ if(a=="back"){open=null;return render()}
+ if((a=="del"||a=="delpart")&&!b.dataset.sure){b.dataset.sure=1;b.textContent="Tap again to delete";return}
+ if(a=="image"){say("");return billImage(data.jobs[open])}
+ if(a=="edit"){edit=id;render();return scrollTo(0,0)}
+ run(async()=>{const j=data.jobs[open];
+  if(a=="job"){if(!v("reg"))return say("Enter the registration number.");const k=uid();await save("jobs",k,{reg:v("reg").toUpperCase(),model:v("model"),customer:v("cust"),phone:v("phone"),lines:[]});open=k}
+  if(a=="part"){if(!v("pn"))return say("Enter the part name.");const same=list("parts").find(x=>x.name.toLowerCase()==v("pn").toLowerCase());await save("parts",edit||(same&&same.id)||uid(),{name:v("pn"),qty:n("pq"),price:n("pp")});edit=null}
+  if(a=="delpart"){await save("parts",id,null);if(edit==id)edit=null}
+  if(a=="use"){const q=n("pq");if(!v("pn")||!q)return say("Enter the part name and quantity.");const s=list("parts").find(x=>x.name.toLowerCase()==v("pn").toLowerCase());if(s&&q>s.qty)return say("Only "+s.qty+" in stock. Update it in Inventory.");
+   await save("jobs",open,{...j,lines:[...(j.lines||[]),{name:v("pn"),price:n("pp"),qty:q,...(s?{part:s.id}:{})}]});if(s)await save("parts",s.id,{name:s.name,price:s.price,qty:s.qty-q})}
+  if(a=="unuse"){const l=j.lines[id],s=data.parts[l.part];await save("jobs",open,{...j,lines:j.lines.filter((x,i)=>i!=id)});if(s)await save("parts",l.part,{...s,qty:s.qty+l.qty})}
+  if(a=="lab"){if(!n("la"))return say("Enter the labour charge.");await save("jobs",open,{...j,labs:[...(j.labs||[]),{name:v("ln")||"Labour",amount:n("la")}]})}
+  if(a=="unlab")await save("jobs",open,{...j,labs:j.labs.filter((x,i)=>i!=id)});
+  if(a=="bill"){const no=j.oldNo||Math.max(0,...list("jobs").map(x=>x.billNo||x.oldNo||0))+1;const extra=n("la")?[{name:v("ln")||"Labour",amount:n("la")}]:[];await save("jobs",open,{...j,labs:[...(j.labs||[]),...extra],gst:n("gst"),disc:0,discPct:Math.min(n("disc"),100),billNo:no,date:new Date().toLocaleDateString("en-IN")})}
+  if(a=="del"){await save("jobs",open,null);open=null}
+  if(a=="reopen")await save("jobs",open,{...j,billNo:null,oldNo:j.billNo});
+  if(a=="shop")await save("meta","shop",{name:v("shop")});
+ });
+});
+async function billImage(j){
+ const t=total(j),labs=[...(j.labs||[]),...(j.labour?[{name:"Labour",amount:j.labour}]:[])];
+ const items=[...(j.lines||[]).map(l=>[l.name,l.qty,rs(l.price),rs(l.qty*l.price)]),...labs.map(l=>[l.name+" (labour)","-","-",rs(l.amount)])];
+ const sums=[["Parts total",rs(t.sub-labs.reduce((q,l)=>q+l.amount,0))],["Total labour charges",rs(labs.reduce((q,l)=>q+l.amount,0))],...(t.disc?[["Discount"+(j.discPct?" "+Math.min(j.discPct,100)+"%":""),"- "+rs(t.disc)]]:[]),["GST "+(j.gst||0)+"%",rs(t.tax)]];
+ const c=document.createElement("canvas"),W=900,top=330,H=top+items.length*46+sums.length*36+270;
+ c.width=W;c.height=H;const x=c.getContext("2d"),navy="#0f3557",gold="#ffd23f",grey="#5b6b77";
+ const box=(px,y,w,h,col)=>{x.fillStyle=col;x.fillRect(px,y,w,h)};
+ const text=(s,px,y,{size=20,bold=0,col="#17232d",align="left",max=820}={})=>{x.font=(bold?"700 ":"400 ")+size+"px sans-serif";x.fillStyle=col;x.textAlign=align;x.fillText(String(s),px,y,max)};
+ box(0,0,W,H,"#fff");box(0,0,W,130,navy);box(0,130,W,8,gold);
+ text("MANAS MOTORS",40,82,{size:46,bold:1,col:"#fff",max:600});
+ text("BILL",860,82,{size:34,bold:1,col:gold,align:"right"});
+ text("BILL TO",40,180,{size:15,bold:1,col:grey});
+ text(j.customer||"Customer",40,212,{size:24,bold:1,max:460});
+ text(j.phone||"",40,242,{max:460});
+ text([j.reg,j.model].filter(Boolean).join("  |  "),40,274,{bold:1,max:560});
+ text("Bill no. "+j.billNo,860,212,{size:22,bold:1,align:"right",max:240});
+ text("Date: "+j.date,860,242,{align:"right",max:240});
+ box(30,top-34,840,44,navy);
+ const row=(r,y,o)=>{text(r[0],46,y,{...o,max:390});text(r[1],510,y,{...o,align:"right",max:60});text(r[2],690,y,{...o,align:"right",max:160});text(r[3],854,y,{...o,align:"right",max:150})};
+ row(["Description","Qty","Rate","Amount"],top-5,{bold:1,col:"#fff",size:18});
+ let y=top+40;
+ items.forEach((r,i)=>{if(i%2)box(30,y-30,840,46,"#eef3f7");row(r,y,{});y+=46});
+ box(30,y-22,840,2,navy);y+=20;
+ for(const [k,val] of sums){text(k,690,y,{col:grey,align:"right",max:330});text(val,854,y,{align:"right",max:150});y+=36}
+ box(440,y-12,430,60,navy);text("TOTAL",460,y+28,{size:24,bold:1,col:"#fff"});text(rs(t.all),854,y+28,{size:28,bold:1,col:gold,align:"right",max:270});
+ y+=130;box(620,y-28,250,1,grey);text("Authorised signature",745,y,{size:16,col:grey,align:"center"});
+ text("Thank you for your visit!",40,y,{size:22,bold:1,col:navy});
+ box(0,H-14,W,14,navy);
+ const blob=await new Promise(r=>c.toBlob(r,"image/png")),filename="bill-"+j.billNo+".png";
+ try{
+  if(window.claude){const d=await window.claude.use("downloads");if(!d)return say("Downloading is not available in this view.");await d.save({filename,data:blob})}
+  else{const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=filename;a.click()}
+ }catch(e){say("The image was not saved. Tap Download image to try again.")}
+}
+function start(where){ready=true;$("where").textContent=where;render()}
+(async()=>{
+ try{db=window.claude?await window.claude.use("db"):null}catch(e){db=null}
+ if(!db){try{Object.assign(data,JSON.parse(localStorage.getItem("wd")||"{}"))}catch(e){}return start("Saved in this browser only")}
+ const got=new Set(),timer=setTimeout(()=>say("Records are not loading. Check your connection."),10000);
+ for(const c of ["parts","jobs","meta"])db.collection(c).onSnapshot(s=>{
+  data[c]=Object.fromEntries(s.docs.map(d=>[d.id,{...d.data()}]));got.add(c);
+  if(got.size<3)return;clearTimeout(timer);
+  if(!ready){say("");start("Records saved online")}else if(!document.activeElement.matches("input,select"))render();
+ },()=>say("Could not load records. Reopen the app."));
+})();
+</script></body></html>
